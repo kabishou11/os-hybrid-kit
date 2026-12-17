@@ -9,8 +9,11 @@ from typing import Any
 class Hit:
     """One OpenSearch hit.
 
-    ``raw`` is the original hit dict from OpenSearch. It is optional when you
-    construct a ``Hit`` yourself; ``parse_search_response`` always fills it.
+    ``highlight`` holds the OpenSearch ``highlight`` fragments per field
+    (``{"content": ["... <em>match</em> ..."]}``); it is empty unless the
+    search passed ``highlight_fields``. ``raw`` is the original hit dict from
+    OpenSearch. Both are optional when you construct a ``Hit`` yourself;
+    ``parse_search_response`` always fills them.
     """
 
     id: str
@@ -18,6 +21,7 @@ class Hit:
     source: dict[str, Any]
     index: str
     raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+    highlight: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -58,6 +62,7 @@ def parse_search_response(response: Mapping[str, Any]) -> SearchResult:
             source=dict(item.get("_source") or {}),
             index=str(item.get("_index", "")),
             raw=dict(item),
+            highlight=dict(item.get("highlight") or {}),
         )
         for item in raw_hits
     ]

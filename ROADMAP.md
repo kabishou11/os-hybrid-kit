@@ -80,6 +80,17 @@ Still optional / unshipped:
 - Dify marketplace plugin packaging
 - Neural Search `neural` query (model hosted in OpenSearch)
 
+## v0.6 document helpers + showcases
+
+Shipped on `0.6.0`: additive document-level helpers and search options on the frozen facade, plus two scenario demos. Same facade; no breaking renames.
+
+- `HybridKit.delete_documents` / `get_document` / `count_documents`
+- `highlight_fields` on `lexical_search` / `hybrid_search`; fragments on `Hit.highlight`
+- `sort` + `search_after` cursor pagination on all three search methods
+- `HybridConfig.from_env` reads `OPENSEARCH_USERNAME` / `OPENSEARCH_PASSWORD`
+- Fix: `hybrid_search` embeds `filter_query` per subquery — OpenSearch rejects a top-level `hybrid.filter`
+- Showcases: `examples/codewiki.py` (searchable code wiki) and `examples/codememory.py` (agent memory), with [docs/SHOWCASES.md](docs/SHOWCASES.md)
+
 ## Non-goals
 
 These stay out of this repository unless the scope is rewritten:

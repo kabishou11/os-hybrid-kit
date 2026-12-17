@@ -96,7 +96,7 @@ class HybridConfig(BaseModel):
 
     @classmethod
     def from_env(cls, **overrides: Any) -> HybridConfig:
-        """Load hosts, index, and dimension from ``OPENSEARCH_*`` environment variables.
+        """Load hosts, index, dimension, and credentials from ``OPENSEARCH_*`` variables.
 
         Reads, when set:
 
@@ -104,6 +104,8 @@ class HybridConfig(BaseModel):
         * ``OPENSEARCH_URL`` — single URL if ``OPENSEARCH_HOSTS`` is unset
         * ``OPENSEARCH_INDEX``
         * ``OPENSEARCH_DIM`` — integer vector size (required unless passed as a kwarg)
+        * ``OPENSEARCH_USERNAME`` / ``OPENSEARCH_PASSWORD`` — basic auth,
+          read verbatim (not stripped; only all-empty values are ignored)
 
         Keyword arguments override environment values.
         """
@@ -131,6 +133,13 @@ class HybridConfig(BaseModel):
                 raise ValueError(
                     f"OPENSEARCH_DIM must be an integer, got {dim_raw!r}"
                 ) from exc
+
+        username = env.get("OPENSEARCH_USERNAME", "")
+        if username:
+            data["username"] = username
+        password = env.get("OPENSEARCH_PASSWORD", "")
+        if password:
+            data["password"] = password
 
         data.update(overrides)
         return cls(**data)

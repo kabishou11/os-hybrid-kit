@@ -5,10 +5,24 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-17
+
+Additive document helpers and search options on the frozen facade, plus two scenario showcases. No breaking renames.
+
+### Added
+
+- `HybridKit.delete_documents(ids)` — bulk delete by id; missing ids are reported as item errors instead of raising, so cleanup is rerunnable
+- `HybridKit.get_document(id, *, source_includes=None, source_excludes=None)` — one document by id, `None` when missing; does not auto-exclude the vector field
+- `HybridKit.count_documents(*, filter_query=None)` — count with the same filter shape as the search methods; `0` when the index is missing
+- `highlight_fields` on `lexical_search` / `hybrid_search`; fragments land on `Hit.highlight` (verified live through the fusion pipeline on OpenSearch 2.19.6)
+- `sort` + `search_after` on all three search methods for cursor pagination; a sort replaces score order, so use a deterministic tie-break
+- `HybridConfig.from_env()` reads `OPENSEARCH_USERNAME` / `OPENSEARCH_PASSWORD` (verbatim, kwargs override)
+- Showcases: `examples/codewiki.py` (searchable code wiki: highlight, category filter, cursor paging over a keyword sub-field) and `examples/codememory.py` (agent memory: weighted recall, topic timeline sort, in-place session retirement via delete/count/get) — see [docs/SHOWCASES.md](docs/SHOWCASES.md)
+- Live integration tests for the filter regression below, document helpers, highlight, and cursor paging (`RUN_INTEGRATION=1`)
 
 ### Fixed
 
+- `hybrid_search` with `filter_query` now embeds the filter inside each subquery (`bool.filter` on the match clause, clause-level `filter` on knn). A top-level `hybrid.filter` was rejected by OpenSearch with `parsing_exception`: Field is not supported by [hybrid] query. Verified live on 2.19.6
 - `knn_search` / `hybrid_search` reject non-finite or non-numeric query vectors (`NaN`, `Inf`, strings) with `ValueError` before calling OpenSearch
 - `index_documents` pre-checks a document's vector field when present (length and finite numeric components) and rejects a single mapping passed instead of a sequence, before bulk
 - Search methods reject `size` / `knn_k` values below 1 before calling OpenSearch

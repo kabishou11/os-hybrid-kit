@@ -9,6 +9,8 @@ docker compose up -d
 python examples/seed_and_search.py
 python examples/compare_retrievers.py
 python examples/benchmark_retrievers.py
+python examples/codewiki.py
+python examples/codememory.py
 ```
 
 `seed_and_search.py` waits for OpenSearch, deletes and recreates index `hybrid-demo` via `HybridKit.delete_index` / `ensure_index`, upserts an RRF (default) or weighted search pipeline, indexes six short documents with hashed embeddings, and prints a hybrid ranking. Pass `--host` / `--url` or set `OPENSEARCH_URL` to point at another cluster.
@@ -43,3 +45,21 @@ kit.hybrid_search(
 ## Embeddings
 
 `embed.py` is a hashing trick for the demo only. In production, pass vectors from the same model you used at index time.
+
+## Showcases
+
+Two scenario demos built on the same skeleton (`embed.py`, `--host` / `--url`, short exit hint when the cluster is down):
+
+`codewiki.py` seeds 32 knowledge cards distilled from this kit's own API (symbol name, category `python` / `opensearch` / `concept`, one-line explanation) into index `hybrid-codewiki`, then:
+
+- runs a hybrid query with `highlight_fields=["content"]` and prints the `<em>` fragments from `hit.highlight`,
+- repeats it through `filter_query={"term": {"category": "opensearch"}}`,
+- cursor-pages the `python` cards with `sort=["name.raw", "_id"]` + `search_after`. The cards map `name` with a `raw` keyword sub-field because OpenSearch refuses sort on plain `text` fields.
+
+`codememory.py` seeds 15 conversation turns from three past agent sessions (role, text, session, topic, integer `ts`) into index `hybrid-codememory`, then:
+
+- recalls turns with weighted-fusion `hybrid_search`,
+- shows the `fusion` topic timeline with `filter_query` + `sort=[{"ts": "desc"}, "_id"]`,
+- retires session `s1` with `delete_documents` (missing ids come back as item errors), confirms with `count_documents`, and fetches one memory back with `get_document`. Pass `--keep-old` to skip the retirement.
+
+Both are demos of the library, not products: fixture data, demo-only hash vectors, no quality claim. See [docs/SHOWCASES.md](../docs/SHOWCASES.md).

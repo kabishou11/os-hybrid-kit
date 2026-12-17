@@ -236,6 +236,71 @@ class HybridKit:
             actions.append(action)
         return bulk(self.client, actions, refresh=refresh)
 
+    def get_document(
+        self,
+        document_id: str,
+        *,
+        source_includes: Sequence[str] | None = None,
+        source_excludes: Sequence[str] | None = None,
+    ) -> dict[str, Any] | None:
+        """Fetch one document by id from ``config.index``. Returns None when missing.
+
+        Unlike the search methods, this does not apply ``exclude_vector``:
+        the stored document is returned as-is unless you pass
+        ``source_excludes``.
+        """
+        _require_nonempty(document_id, "document_id")
+        kwargs: dict[str, Any] = {"index": self.config.index, "id": document_id}
+        if source_includes:
+            kwargs["_source_includes"] = list(source_includes)
+        if source_excludes:
+            kwargs["_source_excludes"] = list(source_excludes)
+        try:
+            response = self.client.get(**kwargs)
+        except NotFoundError:
+            return None
+        return dict(response.get("_source") or {})
+
+    def count_documents(self, *, filter_query: Mapping[str, Any] | None = None) -> int:
+        """Count documents in ``config.index``; 0 when the index is missing.
+
+        ``filter_query`` follows the same shape as on the search methods.
+        """
+        body: dict[str, Any] = {}
+        if filter_query is not None:
+            body["query"] = dict(filter_query)
+        try:
+            response = self.client.count(index=self.config.index, body=body or None)
+        except NotFoundError:
+            return 0
+        return int(response.get("count") or 0)
+
+    def delete_documents(
+        self,
+        ids: Sequence[str],
+        *,
+        refresh: bool = True,
+    ) -> tuple[int, list[Any]]:
+        """Bulk-delete documents by id. Returns ``(success, errors)``.
+
+        Deleting a missing id is reported as an item error in ``errors``
+        instead of raising, so re-running a cleanup is safe. Ids are strings;
+        empty ids are rejected before OpenSearch is called.
+        """
+        if isinstance(ids, (str, bytes)) or isinstance(ids, Mapping):
+            raise ValueError("ids must be a sequence of ids, not a single value")
+        id_list = list(ids)
+        if not id_list:
+            raise ValueError("ids must contain at least one document id")
+        for index, doc_id in enumerate(id_list):
+            if not isinstance(doc_id, str) or not doc_id.strip():
+                raise ValueError(f"ids[{index}] must be a non-empty string")
+        actions = [
+            {"_op_type": "delete", "_index": self.config.index, "_id": doc_id}
+            for doc_id in id_list
+        ]
+        return bulk(self.client, actions, refresh=refresh, raise_on_error=False)
+
     def lexical_search(
         self,
         query: str,
@@ -245,8 +310,16 @@ class HybridKit:
         source_excludes: Sequence[str] | None = None,
         source_includes: Sequence[str] | None = None,
         extra_body: Mapping[str, Any] | None = None,
+        highlight_fields: Sequence[str] | None = None,
+        sort: Sequence[str | Mapping[str, Any]] | None = None,
+        search_after: Sequence[Any] | None = None,
     ) -> SearchResult:
-        """Run a BM25 ``match`` query. Does not use a search pipeline."""
+        """Run a BM25 ``match`` query. Does not use a search pipeline.
+
+        ``highlight_fields`` fills ``hit.highlight`` with highlighted
+        fragments. ``sort`` + ``search_after`` compose cursor pagination;
+        a sort replaces score order, so use a deterministic tie-break.
+        """
         _require_nonempty(query, "query")
         size = _require_positive_int(
             size if size is not None else self.config.size, "size"
@@ -259,6 +332,9 @@ class HybridKit:
             source_excludes=self._source_excludes(source_excludes),
             source_includes=source_includes,
             extra_body=extra_body,
+            highlight_fields=highlight_fields,
+            sort=sort,
+            search_after=search_after,
         )
         response = self.client.search(index=self.config.index, body=body)
         return parse_search_response(response)
@@ -273,8 +349,14 @@ class HybridKit:
         source_excludes: Sequence[str] | None = None,
         source_includes: Sequence[str] | None = None,
         extra_body: Mapping[str, Any] | None = None,
+        sort: Sequence[str | Mapping[str, Any]] | None = None,
+        search_after: Sequence[Any] | None = None,
     ) -> SearchResult:
-        """Run a raw ``knn`` query. Does not use a search pipeline."""
+        """Run a raw ``knn`` query. Does not use a search pipeline.
+
+        ``sort`` + ``search_after`` compose cursor pagination; a sort
+        replaces similarity order, so use them for cursor paging.
+        """
         self._require_embedding(embedding)
         size = _require_positive_int(
             size if size is not None else self.config.size, "size"
@@ -291,6 +373,8 @@ class HybridKit:
             source_excludes=self._source_excludes(source_excludes),
             source_includes=source_includes,
             extra_body=extra_body,
+            sort=sort,
+            search_after=search_after,
         )
         response = self.client.search(index=self.config.index, body=body)
         return parse_search_response(response)
@@ -306,9 +390,17 @@ class HybridKit:
         source_excludes: Sequence[str] | None = None,
         source_includes: Sequence[str] | None = None,
         extra_body: Mapping[str, Any] | None = None,
+        highlight_fields: Sequence[str] | None = None,
+        sort: Sequence[str | Mapping[str, Any]] | None = None,
+        search_after: Sequence[Any] | None = None,
         pipeline_name: str | None = None,
     ) -> SearchResult:
-        """Run BM25 + kNN hybrid search through the configured search pipeline."""
+        """Run BM25 + kNN hybrid search through the configured search pipeline.
+
+        ``highlight_fields`` fills ``hit.highlight``. ``sort`` +
+        ``search_after`` page over the fused list; a sort replaces the fused
+        score order.
+        """
         _require_nonempty(query, "query")
         self._require_embedding(embedding)
         size = _require_positive_int(
@@ -328,6 +420,9 @@ class HybridKit:
             source_excludes=self._source_excludes(source_excludes),
             source_includes=source_includes,
             extra_body=extra_body,
+            highlight_fields=highlight_fields,
+            sort=sort,
+            search_after=search_after,
         )
         response = self.client.search(
             index=self.config.index,

@@ -86,6 +86,10 @@ class FakeClient:
         self.indices = FakeIndices()
         self.transport = FakeTransport()
         self.searches: list[dict[str, Any]] = []
+        self.gets: list[dict[str, Any]] = []
+        self.counts: list[dict[str, Any]] = []
+        self.stored: dict[str, dict[str, Any]] = {}
+        self.count_value = 3
 
     def search(self, **kwargs: Any) -> dict[str, Any]:
         self.searches.append(kwargs)
@@ -103,6 +107,17 @@ class FakeClient:
                 ],
             }
         }
+
+    def get(self, **kwargs: Any) -> dict[str, Any]:
+        self.gets.append(kwargs)
+        document_id = str(kwargs["id"])
+        if document_id not in self.stored:
+            raise NotFoundError(404, "document_missing", {"error": "document not found"})
+        return {"_id": document_id, "_index": kwargs["index"], "_source": self.stored[document_id]}
+
+    def count(self, **kwargs: Any) -> dict[str, Any]:
+        self.counts.append(kwargs)
+        return {"count": self.count_value}
 
 
 def test_ensure_index_creates_once():
@@ -197,7 +212,13 @@ def test_hybrid_search_forwards_filter_query():
         filter_query={"term": {"category": "shoes"}},
     )
     hybrid = client.searches[0]["body"]["query"]["hybrid"]
-    assert hybrid["filter"] == {"term": {"category": "shoes"}}
+    # OpenSearch's hybrid query rejects a top-level filter; it is embedded
+    # in each subquery instead.
+    assert "filter" not in hybrid
+    lexical = hybrid["queries"][0]
+    assert lexical["bool"]["filter"] == [{"term": {"category": "shoes"}}]
+    knn = hybrid["queries"][1]["knn"]["embedding"]
+    assert knn["filter"] == {"term": {"category": "shoes"}}
 
 
 def test_index_documents_pops_id_from_source(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -588,4 +609,220 @@ def test_knn_search_rejects_non_positive_knn_k(knn_k: int):
     kit = HybridKit(HybridConfig(dimension=3), client=client)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="knn_k must be an integer >= 1"):
         kit.knn_search([0.1, 0.2, 0.3], knn_k=knn_k)
+    assert client.searches == []
+
+
+# --- v0.6 document helpers: get_document / count_documents / delete_documents ---
+
+
+def test_get_document_returns_source():
+    client = FakeClient()
+    client.stored["doc-1"] = {"content": "hello", "embedding": [0.1, 0.2]}
+    kit = HybridKit(HybridConfig(dimension=2, index="docs"), client=client)  # type: ignore[arg-type]
+    assert kit.get_document("doc-1") == {"content": "hello", "embedding": [0.1, 0.2]}
+    assert client.gets[0] == {"index": "docs", "id": "doc-1"}
+
+
+def test_get_document_returns_none_when_missing():
+    client = FakeClient()
+    kit = HybridKit(HybridConfig(dimension=2, index="docs"), client=client)  # type: ignore[arg-type]
+    assert kit.get_document("no-such-doc") is None
+    assert len(client.gets) == 1
+
+
+def test_get_document_forwards_source_controls():
+    client = FakeClient()
+    client.stored["doc-1"] = {"content": "hello", "embedding": [0.1, 0.2]}
+    kit = HybridKit(HybridConfig(dimension=2, index="docs"), client=client)  # type: ignore[arg-type]
+    kit.get_document(
+        "doc-1",
+        source_includes=["content"],
+        source_excludes=["embedding"],
+    )
+    assert client.gets[0]["_source_includes"] == ["content"]
+    assert client.gets[0]["_source_excludes"] == ["embedding"]
+
+
+@pytest.mark.parametrize("blank", ["", "  "])
+def test_get_document_rejects_blank_id(blank: str):
+    client = FakeClient()
+    kit = HybridKit(HybridConfig(dimension=2, index="docs"), client=client)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="document_id must be a non-empty string"):
+        kit.get_document(blank)
+    assert client.gets == []
+
+
+def test_count_documents_sends_empty_body_without_filter():
+    client = FakeClient()
+    client.count_value = 7
+    kit = HybridKit(HybridConfig(dimension=2, index="docs"), client=client)  # type: ignore[arg-type]
+    assert kit.count_documents() == 7
+    assert client.counts[0] == {"index": "docs", "body": None}
+
+
+def test_count_documents_forwards_filter_query():
+    client = FakeClient()
+    kit = HybridKit(HybridConfig(dimension=2, index="docs"), client=client)  # type: ignore[arg-type]
+    kit.count_documents(filter_query={"term": {"topic": "ops"}})
+    assert client.counts[0]["body"] == {"query": {"term": {"topic": "ops"}}}
+
+
+def test_count_documents_returns_zero_when_index_missing():
+    client = FakeClient()
+
+    def raise_not_found(**_kwargs: Any) -> dict[str, Any]:
+        raise NotFoundError(404, "index_not_found", {"error": "index missing"})
+
+    client.count = raise_not_found  # type: ignore[method-assign]
+    kit = HybridKit(HybridConfig(dimension=2, index="docs"), client=client)  # type: ignore[arg-type]
+    assert kit.count_documents() == 0
+
+
+def test_delete_documents_sends_delete_actions_without_raising(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_bulk(
+        client: Any,
+        actions: Any,
+        refresh: bool = True,
+        raise_on_error: bool = True,
+    ) -> tuple[int, list[Any]]:
+        captured["actions"] = list(actions)
+        captured["refresh"] = refresh
+        captured["raise_on_error"] = raise_on_error
+        return (1, [])
+
+    monkeypatch.setattr("os_hybrid_kit.client.bulk", fake_bulk)
+    kit = HybridKit(HybridConfig(dimension=2, index="docs"), client=FakeClient())  # type: ignore[arg-type]
+    result = kit.delete_documents(["doc-1", "doc-2"], refresh=False)
+    assert result == (1, [])
+    assert captured["actions"] == [
+        {"_op_type": "delete", "_index": "docs", "_id": "doc-1"},
+        {"_op_type": "delete", "_index": "docs", "_id": "doc-2"},
+    ]
+    assert captured["refresh"] is False
+    assert captured["raise_on_error"] is False
+
+
+def test_delete_documents_rejects_empty_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("os_hybrid_kit.client.bulk", _bulk_must_not_run)
+    kit = HybridKit(HybridConfig(dimension=2, index="docs"), client=FakeClient())  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="at least one document id"):
+        kit.delete_documents([])
+
+
+@pytest.mark.parametrize("bad_ids", ["doc-1", {"_id": "doc-1"}, ("",), ("ok", "  ")])
+def test_delete_documents_rejects_non_sequence_or_blank_ids(
+    monkeypatch: pytest.MonkeyPatch, bad_ids: Any
+) -> None:
+    monkeypatch.setattr("os_hybrid_kit.client.bulk", _bulk_must_not_run)
+    kit = HybridKit(HybridConfig(dimension=2, index="docs"), client=FakeClient())  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        kit.delete_documents(bad_ids)
+
+
+def test_delete_documents_rejects_non_string_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("os_hybrid_kit.client.bulk", _bulk_must_not_run)
+    kit = HybridKit(HybridConfig(dimension=2, index="docs"), client=FakeClient())  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match=r"ids\[1\] must be a non-empty string"):
+        kit.delete_documents(["doc-1", 42])
+
+
+# --- v0.6 search options: highlight_fields / sort / search_after ---
+
+
+def test_lexical_search_sends_highlight_block():
+    client = FakeClient()
+    kit = HybridKit(HybridConfig(dimension=3), client=client)  # type: ignore[arg-type]
+    kit.lexical_search("running shoes", highlight_fields=["content", "title"])
+    assert client.searches[0]["body"]["highlight"] == {
+        "fields": {"content": {}, "title": {}}
+    }
+
+
+def test_hybrid_search_sends_highlight_block():
+    client = FakeClient()
+    kit = HybridKit(HybridConfig(dimension=3), client=client)  # type: ignore[arg-type]
+    kit.hybrid_search("running shoes", [0.1, 0.2, 0.3], highlight_fields=["content"])
+    assert client.searches[0]["body"]["highlight"] == {"fields": {"content": {}}}
+
+
+def test_searches_omit_highlight_when_unset():
+    client = FakeClient()
+    kit = HybridKit(HybridConfig(dimension=3), client=client)  # type: ignore[arg-type]
+    kit.lexical_search("running shoes")
+    kit.knn_search([0.1, 0.2, 0.3])
+    kit.hybrid_search("running shoes", [0.1, 0.2, 0.3])
+    for request in client.searches:
+        assert "highlight" not in request["body"]
+
+
+def test_lexical_search_sends_sort_and_search_after():
+    client = FakeClient()
+    kit = HybridKit(HybridConfig(dimension=3), client=client)  # type: ignore[arg-type]
+    kit.lexical_search(
+        "running shoes",
+        sort=[{"_id": "asc"}],
+        search_after=["doc-7"],
+    )
+    body = client.searches[0]["body"]
+    assert body["sort"] == [{"_id": "asc"}]
+    assert body["search_after"] == ["doc-7"]
+
+
+def test_knn_search_sends_sort_and_search_after():
+    client = FakeClient()
+    kit = HybridKit(HybridConfig(dimension=3), client=client)  # type: ignore[arg-type]
+    kit.knn_search([0.1, 0.2, 0.3], sort=["created_at"], search_after=[12345])
+    body = client.searches[0]["body"]
+    assert body["sort"] == ["created_at"]
+    assert body["search_after"] == [12345]
+
+
+def test_hybrid_search_sends_sort_and_search_after():
+    client = FakeClient()
+    kit = HybridKit(HybridConfig(dimension=3), client=client)  # type: ignore[arg-type]
+    kit.hybrid_search(
+        "running shoes",
+        [0.1, 0.2, 0.3],
+        sort=[{"created_at": "desc"}, {"_id": "asc"}],
+        search_after=[99, "doc-3"],
+    )
+    body = client.searches[0]["body"]
+    assert body["sort"] == [{"created_at": "desc"}, {"_id": "asc"}]
+    assert body["search_after"] == [99, "doc-3"]
+
+
+def test_searches_omit_sort_and_search_after_when_unset():
+    client = FakeClient()
+    kit = HybridKit(HybridConfig(dimension=3), client=client)  # type: ignore[arg-type]
+    kit.lexical_search("running shoes")
+    kit.knn_search([0.1, 0.2, 0.3])
+    kit.hybrid_search("running shoes", [0.1, 0.2, 0.3])
+    for request in client.searches:
+        assert "sort" not in request["body"]
+        assert "search_after" not in request["body"]
+
+
+def test_lexical_search_rejects_blank_highlight_field():
+    client = FakeClient()
+    kit = HybridKit(HybridConfig(dimension=3), client=client)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match=r"highlight_fields\[1\] must be a non-empty string"):
+        kit.lexical_search("running shoes", highlight_fields=["content", "  "])
+    assert client.searches == []
+
+
+def test_lexical_search_rejects_bad_sort_items():
+    client = FakeClient()
+    kit = HybridKit(HybridConfig(dimension=3), client=client)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match=r"sort\[0\] must be a non-empty string or a mapping"):
+        kit.lexical_search("running shoes", sort=[42])
+    with pytest.raises(ValueError, match=r"sort\[0\] must be a non-empty string or a mapping"):
+        kit.lexical_search("running shoes", sort=["   "])
     assert client.searches == []
