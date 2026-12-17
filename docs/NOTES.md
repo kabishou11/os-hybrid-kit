@@ -69,7 +69,7 @@ kit.hybrid_search(
 ```
 
 - Map filter fields as `keyword` (`ensure_index(extra_properties={"category": {"type": "keyword"}})`). A `term` query on analyzed `text` will miss.
-- Hybrid applies `filter` on the `hybrid` clause; kNN applies it inside the `knn` field; lexical wraps `match` in `bool`/`filter`. See `build_hybrid_query` / `build_knn_query` / `build_lexical_query`.
+- The filter is embedded per subquery: lexical wraps `match` in `bool`/`filter`, kNN puts it inside the `knn` field, and hybrid embeds it in **both** clauses — OpenSearch rejects a top-level `hybrid.filter`. See `build_hybrid_query` / `build_knn_query` / `build_lexical_query`.
 - Filters cut the candidate set (good for latency and correctness) but cannot recover a document the subqueries never saw.
 - `HybridConfig.exclude_vector` defaults to `True`: the vector field is omitted from `_source` unless you pass `source_excludes=[]`. Returning dense vectors inflates payload size.
 - `source_includes` is a whitelist; combine it with `exclude_vector` only if you still need to drop other large fields.

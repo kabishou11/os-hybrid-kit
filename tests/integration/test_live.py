@@ -133,3 +133,69 @@ def test_swap_alias_blue_green_cutover_and_search(live_kit: HybridKit):
         assert all(hit.id != "2" for hit in chair.hits)
     finally:
         green.delete_index()
+
+
+def test_count_get_delete_documents_against_live_opensearch(live_kit: HybridKit):
+    assert live_kit.count_documents() == 2
+    assert live_kit.count_documents(filter_query={"term": {"category": "furniture"}}) == 1
+
+    document = live_kit.get_document("1")
+    assert document is not None
+    assert document["content"] == "red running shoes"
+    assert live_kit.get_document("no-such-id") is None
+
+    success, errors = live_kit.delete_documents(["2", "no-such-id"])
+    assert success >= 1
+    assert errors  # the missing id is reported as an item error, not raised
+    assert live_kit.count_documents() == 1
+    assert live_kit.get_document("2") is None
+
+
+def test_lexical_and_hybrid_highlight_against_live_opensearch(live_kit: HybridKit):
+    # Live verification: highlight works through the fusion pipeline too.
+    lexical = live_kit.lexical_search("running shoes", size=2, highlight_fields=["content"])
+    assert lexical.hits
+    assert lexical.hits[0].highlight.get("content")
+
+    hybrid = live_kit.hybrid_search(
+        "running shoes", [1.0, 0.0], size=2, highlight_fields=["content"]
+    )
+    assert hybrid.hits
+    assert hybrid.hits[0].highlight.get("content")
+    assert "<em>" in hybrid.hits[0].highlight["content"][0]
+
+
+def test_hybrid_search_with_filter_against_live_opensearch(live_kit: HybridKit):
+    # Regression: a top-level hybrid.filter is rejected by OpenSearch, so the
+    # filter must ride inside each subquery. Both clauses see only furniture.
+    result = live_kit.hybrid_search(
+        "office chair",
+        [0.0, 1.0],
+        size=2,
+        filter_query={"term": {"category": "furniture"}},
+    )
+    assert result.hits
+    assert all(hit.source["category"] == "furniture" for hit in result.hits)
+
+
+def test_sort_and_search_after_cursor_paging(live_kit: HybridKit):
+    # Live verification: a sort replaces score order and search_after pages
+    # over the fused list deterministically.
+    first = live_kit.lexical_search("shoes chair", size=1, sort=["_id"])
+    assert len(first.hits) == 1
+    cursor_id = first.hits[0].id
+    assert cursor_id == "1"
+
+    second = live_kit.lexical_search("shoes chair", size=1, sort=["_id"], search_after=[cursor_id])
+    assert len(second.hits) == 1
+    assert second.hits[0].id == "2"
+
+    hybrid_first = live_kit.hybrid_search(
+        "running shoes", [1.0, 0.0], size=1, sort=["_id"]
+    )
+    assert len(hybrid_first.hits) == 1
+    hybrid_second = live_kit.hybrid_search(
+        "running shoes", [1.0, 0.0], size=1, sort=["_id"], search_after=["1"]
+    )
+    assert {hit.id for hit in hybrid_second.hits} <= {"2"}
+    assert hybrid_second.hits[0].id > cursor_id

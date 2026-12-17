@@ -77,6 +77,44 @@ def test_from_env_requires_dimension_from_env_or_kwargs(
         HybridConfig.from_env()
 
 
+def test_from_env_reads_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENSEARCH_URL", "http://os:9200")
+    monkeypatch.setenv("OPENSEARCH_DIM", "8")
+    monkeypatch.setenv("OPENSEARCH_USERNAME", "admin")
+    monkeypatch.setenv("OPENSEARCH_PASSWORD", "s3cret")
+    config = HybridConfig.from_env()
+    assert config.username == "admin"
+    assert config.password == "s3cret"
+
+
+def test_from_env_keeps_credential_whitespace_verbatim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENSEARCH_URL", "http://os:9200")
+    monkeypatch.setenv("OPENSEARCH_DIM", "8")
+    monkeypatch.setenv("OPENSEARCH_PASSWORD", " pass word ")
+    config = HybridConfig.from_env()
+    assert config.password == " pass word "
+
+
+def test_from_env_ignores_empty_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENSEARCH_URL", "http://os:9200")
+    monkeypatch.setenv("OPENSEARCH_DIM", "8")
+    monkeypatch.setenv("OPENSEARCH_USERNAME", "")
+    monkeypatch.delenv("OPENSEARCH_PASSWORD", raising=False)
+    config = HybridConfig.from_env()
+    assert config.username is None
+    assert config.password is None
+
+
+def test_from_env_kwargs_override_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENSEARCH_URL", "http://os:9200")
+    monkeypatch.setenv("OPENSEARCH_DIM", "8")
+    monkeypatch.setenv("OPENSEARCH_USERNAME", "from-env")
+    config = HybridConfig.from_env(username="override")
+    assert config.username == "override"
+
+
 @pytest.mark.parametrize("blank", ["", "  ", "\t"])
 def test_index_rejects_blank(blank: str) -> None:
     with pytest.raises(ValidationError, match="index must be a non-empty string"):
@@ -90,7 +128,7 @@ def test_pipeline_name_rejects_blank(blank: str) -> None:
 
 
 def test_version_and_public_exports() -> None:
-    assert os_hybrid_kit.__version__ == "0.5.4"
+    assert os_hybrid_kit.__version__ == "0.6.0"
     for name in os_hybrid_kit.__all__:
         assert hasattr(os_hybrid_kit, name)
 
